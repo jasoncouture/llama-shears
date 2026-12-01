@@ -42,17 +42,20 @@ public static class CoreServiceCollectionExtensions
     public const string DefaultFileParserCacheConfigurationSection = "FileParserCache";
     public const string DefaultModelContextProtocolConfigurationSection = "ModelContextProtocol";
     public const string DefaultMemoryConfigurationSection = "Memory";
+    public const string DefaultProviderConcurrencyConfigurationSection = "Providers";
 
     public static IServiceCollection AddCore(
         this IServiceCollection services,
         string systemTickConfigurationSection = DefaultSystemTickConfigurationSection,
         string fileParserCacheConfigurationSection = DefaultFileParserCacheConfigurationSection,
-        string modelContextProtocolConfigurationSection = DefaultModelContextProtocolConfigurationSection)
+        string modelContextProtocolConfigurationSection = DefaultModelContextProtocolConfigurationSection,
+        string providerConcurrencyConfigurationSection = DefaultProviderConcurrencyConfigurationSection)
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentException.ThrowIfNullOrWhiteSpace(systemTickConfigurationSection);
         ArgumentException.ThrowIfNullOrWhiteSpace(fileParserCacheConfigurationSection);
         ArgumentException.ThrowIfNullOrWhiteSpace(modelContextProtocolConfigurationSection);
+        ArgumentException.ThrowIfNullOrWhiteSpace(providerConcurrencyConfigurationSection);
 
         services.AddMemoryCache();
         services.AddShearsPaths();
@@ -64,7 +67,7 @@ public static class CoreServiceCollectionExtensions
         services.AddContextStore();
         services.AddDataContext();
         services.AddSkills();
-        services.AddInference();
+        services.AddInference(providerConcurrencyConfigurationSection);
         services.AddTodo();
         services.AddCompaction();
         services.AddMemoryStore();
@@ -206,12 +209,22 @@ public static class CoreServiceCollectionExtensions
         return services;
     }
 
-    private static IServiceCollection AddInference(this IServiceCollection services)
+    private static IServiceCollection AddInference(this IServiceCollection services, string concurrencySection)
     {
+        services.AddOptions<ProviderConcurrencyOptions>()
+            .BindConfiguration(concurrencySection)
+            .Validate(
+                o => o.Values.All(p => p.MaxConcurrent >= 0
+                    && p.ModelLimits.All(m => m.MaxConcurrent >= 0 && !string.IsNullOrWhiteSpace(m.Model))),
+                $"{concurrencySection}:<provider>:MaxConcurrent and ModelLimits[].MaxConcurrent must be >= 0 (0 = unlimited), and every ModelLimits entry needs a Model.")
+            .ValidateOnStart();
+        // Singleton: the slots are shared by every agent, session and scope
+        // that talks to the same provider/model.
+        services.TryAddSingleton<IModelConcurrencyLimiter, ModelConcurrencyLimiter>();
         services.TryAddScoped<IAgentStateTracker, AgentStateTracker>();
         services.TryAddScoped<IInferenceRunner, InferenceRunner>();
         services.TryAddScoped<ToolCallExecutor>();
-        services.TryAddScoped(sp =>
+        services.TryAddScoped<ILanguageModel>(sp =>
         {
             var dataScope = sp.GetRequiredService<IDataContextScope>();
             var modelConfig = dataScope.GetModelConfiguration();
@@ -219,7 +232,8 @@ public static class CoreServiceCollectionExtensions
                 .FirstOrDefault(p => string.Equals(p.Name, modelConfig.Id.Provider, StringComparison.OrdinalIgnoreCase))
                 ?? throw new InvalidOperationException(
                     $"No provider factory registered with name '{modelConfig.Id.Provider}'.");
-            return providerFactory.CreateModel(modelConfig);
+            return ActivatorUtilities.CreateInstance<ConcurrencyLimitedLanguageModel>(
+                sp, providerFactory.CreateModel(modelConfig), modelConfig.Id);
         });
         services.TryAddSingleton<IModelTextFormatter, ModelTextFormatter>();
         return services;

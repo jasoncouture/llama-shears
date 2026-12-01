@@ -96,6 +96,24 @@ Inbound batch persist and compaction happen before this call, in `CompactionMidd
 
 Do not fold stream / tool / event concerns back onto `Agent`.
 
+### Provider / model concurrency limits
+
+The scoped `ILanguageModel` is wrapped in [`ConcurrencyLimitedLanguageModel`](../../src/LlamaShears.Core/Provider/ConcurrencyLimitedLanguageModel.cs). Each `PromptAsync` stream holds a slot from the singleton [`IModelConcurrencyLimiter`](../../src/LlamaShears.Core/Provider/IModelConcurrencyLimiter.cs) from its first `MoveNextAsync` until the enumerator is disposed. Every agent, session, compaction child and subagent shares the same slots, so a single-GPU Ollama box sees one request at a time instead of a stampede.
+
+Limits are host config under the provider's section (the provider name is matched case-insensitively; `0` or unset = unlimited):
+
+```json
+"Providers": {
+  "Ollama": {
+    "BaseUri": "http://localhost:11434/",
+    "MaxConcurrent": 2,
+    "ModelLimits": [ { "Model": "qwen3:32b", "MaxConcurrent": 1 } ]
+  }
+}
+```
+
+`ModelLimits` is a list, not a map, because model names contain `:`. A request takes its model slot first, then the provider slot, and waits in arrival order; cancellation while waiting releases anything taken. A changed limit applies to new requests; streams already holding a slot finish on the old gate. Metrics `llamashears.model.concurrency.waiting` (requests queued) and `llamashears.model.concurrency.wait_time` (seconds) are tagged with `gen_ai.provider.name` and `gen_ai.request.model`. Embedding calls are not limited.
+
 ## Inbound services (not middleware)
 
 These subscribe in `StartAsync` and dispose in `StopAsync`. They are registered with `AddAgentService<T>()` from `AddAgentRuntime`:
