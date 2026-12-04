@@ -80,6 +80,37 @@ public sealed partial class JsonCronStore : ICronStore
         }
     }
 
+    public async ValueTask<CronJob?> UpdateAsync(string agentId, Guid id, Func<CronJob, CronJob> update, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(agentId);
+        ArgumentNullException.ThrowIfNull(update);
+
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            var bucket = await EnsureAgentLoadedAsync(agentId, cancellationToken);
+            if (!bucket.TryGetValue(id, out var current))
+            {
+                return null;
+            }
+
+            var updated = update.Invoke(current);
+            if (updated.Id != id || !string.Equals(updated.AgentId, agentId, StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException(
+                    $"Cron job update must keep Id '{id}' and AgentId '{agentId}'.");
+            }
+
+            bucket[id] = updated;
+            await PersistAsync(agentId, bucket, cancellationToken);
+            return updated;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     public async ValueTask<bool> RemoveAsync(string agentId, Guid id, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(agentId);

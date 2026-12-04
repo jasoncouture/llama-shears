@@ -201,19 +201,40 @@ public sealed partial class CronScheduler : ICronScheduler
         await _spawner.CreateAsync(startInfo, cancellationToken);
         LogFired(job.Id, job.AgentId, manual, job.Name);
 
-        var parsed = ParseOrThrow(job.CronExpression);
-        var nextFireAt = parsed.GetNextOccurrence(firedAt, TimeZoneInfo.Utc);
-        var updated = job with
+        // The spawn above can take a while, and the job may be edited,
+        // cancelled or fired again in the meantime. Apply the fire to the job
+        // as it is stored now rather than writing back the snapshot we
+        // started with.
+        var updated = await _store.UpdateAsync(
+            job.AgentId,
+            job.Id,
+            current => RecordFire(current, firedAt),
+            cancellationToken);
+        if (updated is null)
+        {
+            LogFiredJobRemoved(job.Id, job.AgentId, job.Name);
+        }
+        else if (updated.OneShot && !updated.Enabled && updated.LastFiredAt == firedAt)
+        {
+            LogOneShotDisabled(job.Id, job.AgentId, updated.Name);
+        }
+    }
+
+    private static CronJob RecordFire(CronJob current, DateTimeOffset firedAt)
+    {
+        if (current.LastFiredAt is { } lastFiredAt && lastFiredAt >= firedAt)
+        {
+            // A later fire of this job finished first; don't wind it back.
+            return current;
+        }
+
+        var parsed = ParseOrThrow(current.CronExpression);
+        return current with
         {
             LastFiredAt = firedAt,
-            NextFireAt = nextFireAt,
-            Enabled = job.Enabled && !job.OneShot,
+            NextFireAt = parsed.GetNextOccurrence(firedAt, TimeZoneInfo.Utc),
+            Enabled = current.Enabled && !current.OneShot,
         };
-        if (job.OneShot)
-        {
-            LogOneShotDisabled(job.Id, job.AgentId, job.Name);
-        }
-        await _store.UpsertAsync(updated, cancellationToken);
     }
 
     private static CronExpression ParseOrThrow(string expression)
@@ -245,6 +266,9 @@ public sealed partial class CronScheduler : ICronScheduler
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Cron job '{JobId}' '{Name}' for agent '{AgentId}' was one-shot; auto-disabled after fire.")]
     private partial void LogOneShotDisabled(Guid jobId, string agentId, string name);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Cron job '{JobId}' '{Name}' for agent '{AgentId}' was removed while firing; not recreating it.")]
+    private partial void LogFiredJobRemoved(Guid jobId, string agentId, string name);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Cron job '{JobId}' for agent '{AgentId}' failed to fire on this tick; remaining jobs continue.")]
     private partial void LogFireFailed(Guid jobId, string agentId, Exception ex);

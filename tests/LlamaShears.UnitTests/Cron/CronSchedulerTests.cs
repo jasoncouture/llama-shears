@@ -220,27 +220,107 @@ public sealed class CronSchedulerTests
         await Assert.That(listed[disabled.Id].LastFiredAt).IsNull();
     }
 
+    [Test]
+    public async Task CancelWhileFiringIsNotUndoneByTheFire()
+    {
+        using var fixture = new TempRoot();
+        var time = NewTime(new DateTimeOffset(2026, 5, 7, 10, 30, 0, TimeSpan.Zero));
+        var spawn = new BlockingSpawn();
+        var scheduler = NewScheduler(fixture, "agent-a", time, spawn);
+
+        var job = await scheduler.ScheduleAsync("n", "0 11 * * *", "p");
+
+        var firing = scheduler.TriggerAsync(job.Id).AsTask();
+        await spawn.Started;
+        await Assert.That(await scheduler.CancelAsync(job.Id)).IsTrue();
+        spawn.Release();
+        await firing;
+
+        await Assert.That(await scheduler.ListAsync()).IsEmpty();
+    }
+
+    [Test]
+    public async Task EditWhileFiringIsKeptByTheFire()
+    {
+        using var fixture = new TempRoot();
+        var time = NewTime(new DateTimeOffset(2026, 5, 7, 10, 30, 0, TimeSpan.Zero));
+        var spawn = new BlockingSpawn();
+        var scheduler = NewScheduler(fixture, "agent-a", time, spawn);
+
+        var job = await scheduler.ScheduleAsync("n", "0 11 * * *", "p");
+
+        var firing = scheduler.TriggerAsync(job.Id).AsTask();
+        await spawn.Started;
+        await scheduler.EditAsync(job.Id, new CronJobEdit(Prompt: "p2", Enabled: false));
+        spawn.Release();
+        await firing;
+
+        var listed = (await scheduler.ListAsync()).Single();
+        await Assert.That(listed.Prompt).IsEqualTo("p2");
+        await Assert.That(listed.Enabled).IsFalse();
+        await Assert.That(listed.LastFiredAt).IsEqualTo(new DateTimeOffset(2026, 5, 7, 10, 30, 0, TimeSpan.Zero));
+        await Assert.That(listed.NextFireAt).IsEqualTo(new DateTimeOffset(2026, 5, 7, 11, 0, 0, TimeSpan.Zero));
+    }
+
+    [Test]
+    public async Task OlderFireFinishingLastDoesNotRewindLastFired()
+    {
+        using var fixture = new TempRoot();
+        var time = NewTime(new DateTimeOffset(2026, 5, 7, 10, 30, 0, TimeSpan.Zero));
+        var store = NewStore(fixture);
+        var slowSpawn = new BlockingSpawn();
+        var slow = NewScheduler(fixture, "agent-a", time, slowSpawn, store);
+        var fast = NewScheduler(fixture, "agent-a", time, store: store);
+
+        var job = await slow.ScheduleAsync("n", "*/5 * * * *", "p");
+
+        var older = slow.TriggerAsync(job.Id).AsTask();
+        await slowSpawn.Started;
+        time.Advance(TimeSpan.FromMinutes(7));
+        await fast.TriggerAsync(job.Id);
+        slowSpawn.Release();
+        await older;
+
+        var listed = (await slow.ListAsync()).Single();
+        await Assert.That(listed.LastFiredAt).IsEqualTo(new DateTimeOffset(2026, 5, 7, 10, 37, 0, TimeSpan.Zero));
+        await Assert.That(listed.NextFireAt).IsEqualTo(new DateTimeOffset(2026, 5, 7, 10, 40, 0, TimeSpan.Zero));
+    }
+
     private static FakeTimeProvider NewTime(DateTimeOffset start) => new FakeTimeProvider(start);
 
-    private static ICronScheduler NewScheduler(TempRoot fixture, string agentId, FakeTimeProvider? time = null)
+    private static ICronStore NewStore(TempRoot fixture)
     {
         IApplicationPathProvider paths = new ApplicationPathProvider(Options.Create(new ShearsPathsOptions { DataRoot = fixture.Path }));
-        ICronStore store = new JsonCronStore(paths, NullLogger<JsonCronStore>.Instance);
+        return new JsonCronStore(paths, NullLogger<JsonCronStore>.Instance);
+    }
+
+    private static ICronScheduler NewScheduler(
+        TempRoot fixture,
+        string agentId,
+        FakeTimeProvider? time = null,
+        BlockingSpawn? spawn = null,
+        ICronStore? store = null)
+    {
+        store ??= NewStore(fixture);
         var session = SessionId.CreateFor(agentId);
         IDataContextScope scope = new FakeDataContextScope(session);
         scope.SetItem(AgentConfig.DataKey, NewAgentConfig(agentId));
         scope.SetItem(SessionPath.DataKey, new SessionPath(session));
         var spawner = Substitute.For<IPromptedAgentSpawner>();
         spawner.CreateAsync(Arg.Any<PromptedAgentStartInformation>(), Arg.Any<CancellationToken>())
-            .Returns(call =>
-            {
-                var info = (PromptedAgentStartInformation)call[0]!;
-                var path = info.ParentSessionPath.CreateChildSession(info.Id);
-                var serviceScope = new AsyncServiceScope(Substitute.For<IServiceScope>());
-                var handle = new AgentHandle(path, "hash", serviceScope, ExecutionContext.Capture()!, typeof(IAgent));
-                return ValueTask.FromResult(handle);
-            });
+            .Returns(call => SpawnAsync((PromptedAgentStartInformation)call[0]!, spawn));
         return new CronScheduler(store, scope, spawner, time ?? new FakeTimeProvider(DateTimeOffset.UnixEpoch), NullLogger<CronScheduler>.Instance);
+    }
+
+    private static async ValueTask<AgentHandle> SpawnAsync(PromptedAgentStartInformation info, BlockingSpawn? spawn)
+    {
+        if (spawn is not null)
+        {
+            await spawn.WaitAsync();
+        }
+        var path = info.ParentSessionPath.CreateChildSession(info.Id);
+        var serviceScope = new AsyncServiceScope(Substitute.For<IServiceScope>());
+        return new AgentHandle(path, "hash", serviceScope, ExecutionContext.Capture()!, typeof(IAgent));
     }
 
     private static AgentConfig NewAgentConfig(string agentId) =>

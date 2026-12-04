@@ -166,7 +166,7 @@ These currently sit in front of `IAgentDirectory` (clear/archive/compact/interru
 
 `Core.Cron` is the agent-scheduled-prompt subsystem. `CronScheduler` (the public surface, `ICronScheduler`) parses Cronos expressions and persists `CronJob` records via `JsonCronStore` (a single `<Data>/cron.json` file written atomically). `CronExecutor` subscribes to `system:tick` and asks the scheduler to fire any due jobs. The MCP tool surface (`cron_schedule`/`cron_list`/`cron_edit`/`cron_cancel`/`cron_trigger`) lives in `LlamaShears.Api.Tools.ModelContextProtocol.Cron`.
 
-`FireSingleAsync` is a stub today: it logs a "would have fired" line and rolls `NextFireAt` forward, but does not actually drive the agent. Real firing is gated on the channel see/unsee model — see [TASKS.md](../../TASKS.md). The lost-update window in `JsonCronStore` (read-modify-write across the full file with no per-job version check) is also tracked there.
+`FireSingleAsync` is a stub today: it logs a "would have fired" line and rolls `NextFireAt` forward, but does not actually drive the agent. Real firing is gated on the channel see/unsee model — see [TASKS.md](../../TASKS.md). After a fire, the scheduler records `LastFiredAt` / `NextFireAt` through `ICronStore.UpdateAsync`, which applies the change to the job as stored at that moment inside the store's write gate, so an edit or cancel made while the job was firing is kept.
 
 ### Plugin chassis
 

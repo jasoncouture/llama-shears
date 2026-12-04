@@ -70,6 +70,79 @@ public sealed class JsonCronStoreTests
     }
 
     [Test]
+    public async Task UpdateAppliesToTheStoredJobAndPersists()
+    {
+        using var fixture = new TempRoot();
+        var store = NewStore(fixture);
+
+        var job = NewJob("agent-a", "v1", "0 0 * * *", "first");
+        await store.UpsertAsync(job);
+        await store.UpsertAsync(job with { Prompt = "second" });
+
+        var updated = await store.UpdateAsync("agent-a", job.Id, current => current with { Name = "v2" });
+
+        await Assert.That(updated).IsNotNull();
+        await Assert.That(updated!.Name).IsEqualTo("v2");
+        await Assert.That(updated.Prompt).IsEqualTo("second");
+
+        var reloaded = await NewStore(fixture).GetAsync("agent-a", job.Id);
+        await Assert.That(reloaded!.Name).IsEqualTo("v2");
+        await Assert.That(reloaded.Prompt).IsEqualTo("second");
+    }
+
+    [Test]
+    public async Task UpdateDoesNotRecreateARemovedJob()
+    {
+        using var fixture = new TempRoot();
+        var store = NewStore(fixture);
+
+        var job = NewJob("agent-a", "n", "0 0 * * *", "p");
+        await store.UpsertAsync(job);
+        await store.RemoveAsync("agent-a", job.Id);
+
+        var called = false;
+        var updated = await store.UpdateAsync("agent-a", job.Id, current =>
+        {
+            called = true;
+            return current;
+        });
+
+        await Assert.That(updated).IsNull();
+        await Assert.That(called).IsFalse();
+        await Assert.That(await store.GetAllAsync("agent-a")).IsEmpty();
+    }
+
+    [Test]
+    public async Task UpdateReturnsNullForOtherAgentsJob()
+    {
+        using var fixture = new TempRoot();
+        var store = NewStore(fixture);
+
+        var job = NewJob("agent-a", "n", "0 0 * * *", "p");
+        await store.UpsertAsync(job);
+
+        await Assert.That(await store.UpdateAsync("agent-b", job.Id, current => current with { Name = "x" })).IsNull();
+        await Assert.That((await store.GetAsync("agent-a", job.Id))!.Name).IsEqualTo("n");
+        await Assert.That(await store.GetAllAsync("agent-b")).IsEmpty();
+    }
+
+    [Test]
+    public async Task UpdateRejectsChangingIdOrAgent()
+    {
+        using var fixture = new TempRoot();
+        var store = NewStore(fixture);
+
+        var job = NewJob("agent-a", "n", "0 0 * * *", "p");
+        await store.UpsertAsync(job);
+
+        await Assert.That(async () => await store.UpdateAsync("agent-a", job.Id, current => current with { Id = Guid.NewGuid() }))
+            .Throws<InvalidOperationException>();
+        await Assert.That(async () => await store.UpdateAsync("agent-a", job.Id, current => current with { AgentId = "agent-b" }))
+            .Throws<InvalidOperationException>();
+        await Assert.That(await store.GetAsync("agent-a", job.Id)).IsEqualTo(job);
+    }
+
+    [Test]
     public async Task GetReturnsNullForOtherAgentsJob()
     {
         using var fixture = new TempRoot();
