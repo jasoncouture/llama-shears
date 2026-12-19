@@ -103,6 +103,8 @@ Two embedding providers ship today:
 - **Ollama** (`OLLAMA/<model>`) — calls a configured Ollama endpoint. The default for backward compat with the original setup.
 - **ONNX in-process** (`ONNX/<model>`) — runs the embedder inside the host process via `OnnxRuntime`, using a per-model layout under the `Providers:Onnx:Embeddings:Models` config tree. Currently scoped to all-MiniLM-family sentence-transformers checkpoints; pooling strategy and max sequence length come from per-model config.
 
+Every `EmbedAsync` call takes a slot from the host's provider/model concurrency limiter (`Providers:<name>:MaxConcurrent` and `ModelLimits[]`; see [agent loop](agent-loop.md#provider--model-concurrency-limits)). An Ollama embedder therefore queues behind chat requests on the same Ollama provider instead of running beside them.
+
 If neither the agent nor the host provides an embedding model, memory operations throw `InvalidOperationException` with the message `"Agent '<id>' has no embedding model and no host-level default is configured."` This is loud-failure behavior on purpose: silently disabling RAG would mask a configuration mistake.
 
 ## SQLite connection pooling

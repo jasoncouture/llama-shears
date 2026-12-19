@@ -2,6 +2,7 @@ using LlamaShears.Core.Abstractions.Agent;
 using LlamaShears.Core.Abstractions.Common;
 using LlamaShears.Core.Abstractions.Provider;
 using LlamaShears.Core.Memory;
+using LlamaShears.Core.Provider;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -36,13 +37,16 @@ internal sealed class MemoryTestHarness : IDisposable
 
     public VariableDimensionEmbeddingProviderFactory? VariableDim { get; }
 
-    public static MemoryTestHarness Create(string agentId = "test-agent")
-        => CreateInternal(agentId, variableDim: null);
+    public static MemoryTestHarness Create(string agentId = "test-agent", IModelConcurrencyLimiter? limiter = null)
+        => CreateInternal(agentId, variableDim: null, limiter);
 
     public static MemoryTestHarness CreateWithVariableDimension(int initialDimensions, string agentId = "test-agent")
-        => CreateInternal(agentId, new VariableDimensionEmbeddingProviderFactory(initialDimensions));
+        => CreateInternal(agentId, new VariableDimensionEmbeddingProviderFactory(initialDimensions), limiter: null);
 
-    private static MemoryTestHarness CreateInternal(string agentId, VariableDimensionEmbeddingProviderFactory? variableDim)
+    private static MemoryTestHarness CreateInternal(
+        string agentId,
+        VariableDimensionEmbeddingProviderFactory? variableDim,
+        IModelConcurrencyLimiter? limiter)
     {
         var root = Path.Combine(Path.GetTempPath(), "llamashears-memory-tests", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
@@ -60,9 +64,16 @@ internal sealed class MemoryTestHarness : IDisposable
         IEmbeddingProviderFactory[] factories = variableDim is null
             ? [new StubEmbeddingProviderFactory()]
             : [variableDim];
+        if (limiter is null)
+        {
+            var noLimits = Substitute.For<IOptionsMonitor<ProviderConcurrencyOptions>>();
+            noLimits.CurrentValue.Returns(new ProviderConcurrencyOptions());
+            limiter = new ModelConcurrencyLimiter(noLimits, TimeProvider.System);
+        }
         var service = new SqliteMemoryService(
             configs,
             factories,
+            limiter,
             time,
             options,
             new PassthroughFileParserCache<SqliteMemoryService>(),

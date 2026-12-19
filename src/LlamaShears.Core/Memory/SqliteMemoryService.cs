@@ -6,6 +6,7 @@ using LlamaShears.Core.Abstractions.Agent;
 using LlamaShears.Core.Abstractions.Caching;
 using LlamaShears.Core.Abstractions.Memory;
 using LlamaShears.Core.Abstractions.Provider;
+using LlamaShears.Core.Provider;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -23,6 +24,7 @@ public sealed partial class SqliteMemoryService : IMemoryStore, IMemorySearcher,
 
     private readonly IAgentConfigProvider _configs;
     private readonly IEnumerable<IEmbeddingProviderFactory> _embeddingFactories;
+    private readonly IModelConcurrencyLimiter _limiter;
     private readonly TimeProvider _time;
     private readonly MemoryServiceOptions _options;
     private readonly IFileParserCache<SqliteMemoryService> _fileCache;
@@ -31,6 +33,7 @@ public sealed partial class SqliteMemoryService : IMemoryStore, IMemorySearcher,
     public SqliteMemoryService(
         IAgentConfigProvider configs,
         IEnumerable<IEmbeddingProviderFactory> embeddingFactories,
+        IModelConcurrencyLimiter limiter,
         TimeProvider time,
         IOptions<MemoryServiceOptions> options,
         IFileParserCache<SqliteMemoryService> fileCache,
@@ -38,6 +41,7 @@ public sealed partial class SqliteMemoryService : IMemoryStore, IMemorySearcher,
     {
         _configs = configs;
         _embeddingFactories = embeddingFactories;
+        _limiter = limiter;
         _time = time;
         _options = options.Value;
         _fileCache = fileCache;
@@ -291,7 +295,10 @@ public sealed partial class SqliteMemoryService : IMemoryStore, IMemorySearcher,
             string.Equals(f.Name, embeddingModel.Id.Provider, StringComparison.OrdinalIgnoreCase))
             ?? throw new InvalidOperationException(
                 $"No embedding provider factory registered with name '{embeddingModel.Id.Provider}'.");
-        var embedding = factory.CreateModel(embeddingModel);
+        var embedding = new ConcurrencyLimitedEmbeddingModel(
+            factory.CreateModel(embeddingModel),
+            embeddingModel.Id,
+            _limiter);
 
         return new MemoryContext(
             workspace,
