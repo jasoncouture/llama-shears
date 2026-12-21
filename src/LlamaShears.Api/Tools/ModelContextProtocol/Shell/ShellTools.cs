@@ -91,13 +91,16 @@ public sealed partial class ShellTools
         {
             await process.WaitForExitAsync(timeoutCancellationTokenSource.Token);
         }
-        catch (OperationCanceledException) when (timeoutCancellationTokenSource.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (timeoutCancellationTokenSource.IsCancellationRequested)
         {
-            timedOut = true;
+            // Kill on the caller's cancellation too (e.g. the user interrupts
+            // the turn): disposing the Process does not stop the command.
             try { process.Kill(entireProcessTree: true); }
             catch (InvalidOperationException) { }
             try { await process.WaitForExitAsync(CancellationToken.None); }
             catch (InvalidOperationException) { }
+            cancellationToken.ThrowIfCancellationRequested();
+            timedOut = true;
         }
 
         await Task.WhenAll(stdoutPump, stderrPump);
