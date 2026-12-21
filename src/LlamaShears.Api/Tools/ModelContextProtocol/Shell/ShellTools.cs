@@ -12,6 +12,7 @@ public sealed partial class ShellTools
 {
     private const string ShellPath = "/bin/bash";
     private static readonly TimeSpan _timeout = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan _outputDrainTimeout = TimeSpan.FromSeconds(2);
     private const int TailLineCount = 50;
 
     private readonly IAgentWorkspaceLocator _workspace;
@@ -24,7 +25,7 @@ public sealed partial class ShellTools
     }
 
     [McpServerTool(Name = "shell_run")]
-    [Description("Runs a command via /bin/bash -c. Defaults to the agent's workspace as the working directory; pass workingDirectory to override (relative paths resolve against the workspace, absolute paths are honored as-is). Returns a JSON object with exitCode, timedOut, elapsedMilliseconds, totalLines, truncated, and the combined stdout+stderr in output. Output beyond the shared response budget is truncated to a head+tail snippet at line boundaries. Hard 5-minute timeout; on timeout the entire process tree is killed and whatever has been buffered is returned. stdin is closed immediately so interactive commands fail fast. No allow/deny list, no sandbox.")]
+    [Description("Runs a command via /bin/bash -c. Defaults to the agent's workspace as the working directory; pass workingDirectory to override (relative paths resolve against the workspace, absolute paths are honored as-is). Returns a JSON object with exitCode, timedOut, elapsedMilliseconds, totalLines, truncated, and the combined stdout+stderr in output. Output beyond the shared response budget is truncated to a head+tail snippet at line boundaries. Hard 5-minute timeout; on timeout the entire process tree is killed and whatever has been buffered is returned. stdin is closed immediately so interactive commands fail fast. Background jobs (cmd &) are not waited for: output they write after the shell exits is not captured, so redirect it to a file. No allow/deny list, no sandbox.")]
     public async Task<ShellRunResult> RunAsync(
         [Description("Command to execute. Passed verbatim to /bin/bash -c.")] string command,
         [Description("Working directory for the command. Null or empty defaults to the agent's workspace. Relative paths resolve against the workspace; absolute paths are used as-is.")] string? workingDirectory = null,
@@ -103,11 +104,25 @@ public sealed partial class ShellTools
             timedOut = true;
         }
 
-        await Task.WhenAll(stdoutPump, stderrPump);
+        try
+        {
+            await Task.WhenAll(stdoutPump, stderrPump).WaitAsync(_outputDrainTimeout, CancellationToken.None);
+        }
+        catch (TimeoutException)
+        {
+            // A background job (`cmd &`) inherited stdout/stderr and keeps
+            // the pipes open after bash exits, so EOF may never come. What
+            // bash and its foreground commands wrote was already in the
+            // pipes when bash exited; return that instead of waiting on the job.
+        }
 
         var elapsed = Stopwatch.GetElapsedTime(startedAt);
         var exitCode = process.HasExited ? process.ExitCode : -1;
-        var raw = buffer.ToString();
+        string raw;
+        lock (sync)
+        {
+            raw = buffer.ToString();
+        }
         var (body, truncated, totalLines) = ApplyBudget(raw);
 
         LogFinished(workspace.AgentId, command, exitCode, timedOut, raw.Length, truncated);

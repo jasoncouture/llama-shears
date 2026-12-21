@@ -31,6 +31,37 @@ public sealed class ShellToolsTests
         await WaitForExitAsync(pid, timeout.Token);
     }
 
+    // Regression: a background job (`cmd &`) keeps the output pipes open
+    // after bash exits, and shell_run waited for EOF on them with no
+    // timeout. "echo started; sleep 60 &" took 60 seconds; a server started
+    // with & hung the call forever.
+    [Test]
+    public async Task RegressionBackgroundJobDoesNotHoldTheCall()
+    {
+        using var workspace = TempWorkspace.Create();
+        var tool = CreateTool(workspace);
+        using var timeout = new CancellationTokenSource(_waitTimeout);
+        try
+        {
+            var result = await tool.RunAsync(
+                "echo started; sleep 60 & echo $! > job.tmp && mv job.tmp job.pid",
+                cancellationToken: CancellationToken.None).WaitAsync(timeout.Token);
+
+            await Assert.That(result.ExitCode).IsEqualTo(0);
+            await Assert.That(result.TimedOut).IsFalse();
+            await Assert.That(result.Output).Contains("started");
+        }
+        finally
+        {
+            var pidPath = workspace.PathOf("job.pid");
+            if (File.Exists(pidPath))
+            {
+                using var job = Process.GetProcessById(int.Parse(File.ReadAllText(pidPath).Trim(), System.Globalization.CultureInfo.InvariantCulture));
+                job.Kill();
+            }
+        }
+    }
+
     private static ShellTools CreateTool(TempWorkspace workspace) =>
         new(new StubAgentWorkspaceLocator(workspace.Workspace), NullLogger<ShellTools>.Instance);
 
