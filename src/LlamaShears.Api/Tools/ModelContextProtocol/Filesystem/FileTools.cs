@@ -22,6 +22,8 @@ public sealed partial class FileTools
     private const int HardMaxGrepMatches = 1000;
     private const long GrepPerFileByteCap = 8L * 1024 * 1024;
     private static readonly TimeSpan _regexTimeout = TimeSpan.FromSeconds(2);
+    // Encoding.UTF8 writes a byte order mark at the start of a file; this one does not.
+    private static readonly Encoding _utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
 
     private readonly IAgentWorkspaceLocator _workspace;
     private readonly IPathExpander _pathExpander;
@@ -195,7 +197,7 @@ public sealed partial class FileTools
             {
                 Directory.CreateDirectory(parent);
             }
-            await File.WriteAllTextAsync(resolution.FullPath, content, Encoding.UTF8, cancellationToken);
+            await File.WriteAllTextAsync(resolution.FullPath, content, _utf8NoBom, cancellationToken);
             LogWrite(workspace.AgentId, resolution.FullPath, byteCount, existed);
             return new FileWriteResult(
                 Path: path,
@@ -250,7 +252,7 @@ public sealed partial class FileTools
             {
                 Directory.CreateDirectory(parent);
             }
-            await File.AppendAllTextAsync(resolution.FullPath, content, Encoding.UTF8, cancellationToken);
+            await File.AppendAllTextAsync(resolution.FullPath, content, _utf8NoBom, cancellationToken);
             LogAppend(workspace.AgentId, resolution.FullPath, byteCount);
             return new FileAppendResult(
                 Path: path,
@@ -465,7 +467,7 @@ public sealed partial class FileTools
 
         try
         {
-            var original = await File.ReadAllTextAsync(resolution.FullPath, Encoding.UTF8, cancellationToken);
+            var (original, encoding) = await ReadTextAsync(resolution.FullPath, cancellationToken);
             var count = 0;
             var limit = maxReplacements <= 0 ? -1 : maxReplacements;
             string updated;
@@ -488,7 +490,7 @@ public sealed partial class FileTools
                 return new FileRegexReplaceResult(Path: path, Edited: false, Replacements: 0);
             }
 
-            await File.WriteAllTextAsync(resolution.FullPath, updated, Encoding.UTF8, cancellationToken);
+            await File.WriteAllTextAsync(resolution.FullPath, updated, encoding, cancellationToken);
             LogReplace(workspace.AgentId, resolution.FullPath, count);
             return new FileRegexReplaceResult(Path: path, Edited: true, Replacements: count);
         }
@@ -718,6 +720,14 @@ public sealed partial class FileTools
             Cap: cap,
             Matches: [],
             Error: error);
+
+    private static async Task<(string Text, Encoding Encoding)> ReadTextAsync(string fullPath, CancellationToken cancellationToken)
+    {
+        using var reader = new StreamReader(fullPath, _utf8NoBom, detectEncodingFromByteOrderMarks: true);
+        var text = await reader.ReadToEndAsync(cancellationToken);
+        // Only known after the read: _utf8NoBom, or the encoding whose byte order mark the file starts with.
+        return (text, reader.CurrentEncoding);
+    }
 
     private static async Task<ReadResult> ReadRangeAsync(
         string fullPath,

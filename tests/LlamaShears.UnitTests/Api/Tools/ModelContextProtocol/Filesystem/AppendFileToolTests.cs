@@ -1,6 +1,7 @@
 using LlamaShears.Api.Tools.ModelContextProtocol.Filesystem;
 using LlamaShears.Core.Paths;
 using Microsoft.Extensions.Logging.Abstractions;
+using TUnit.Assertions.Enums;
 
 namespace LlamaShears.UnitTests.Api.Tools.ModelContextProtocol.Filesystem;
 
@@ -45,5 +46,20 @@ public sealed partial class FileToolsTests
 
         await Assert.That(result.Appended).IsFalse();
         await Assert.That(result.Error).IsNotNull().And.Contains("'system/'");
+    }
+
+    // Regression: file_append put a UTF-8 byte order mark at the start of any
+    // file it created.
+    [Test]
+    public async Task RegressionAppendFileCreatesFileWithOnlyTheRequestedBytes()
+    {
+        using var temp = TempWorkspace.Create();
+        var tool = new FileTools(new StubAgentWorkspaceLocator(temp.Workspace), new PathExpander(), TestFileProtectionPolicies.AllowAll, NullLogger<FileTools>.Instance);
+
+        var result = await tool.AppendFile("run.sh", "#!/bin/sh\n", CancellationToken.None);
+
+        var bytes = await File.ReadAllBytesAsync(temp.PathOf("run.sh"), CancellationToken.None);
+        await Assert.That(bytes).IsEquivalentTo("#!/bin/sh\n"u8.ToArray(), CollectionOrdering.Matching);
+        await Assert.That(result.BytesAppended).IsEqualTo(bytes.Length);
     }
 }
